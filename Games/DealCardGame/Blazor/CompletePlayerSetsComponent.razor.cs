@@ -8,8 +8,6 @@ public partial class CompletePlayerSetsComponent
     [Parameter]
     [EditorRequired]
     public BasicGameCommand? SetCommand { get; set; }
-    private static string Columns => gg1.RepeatSpreadOut(10);
-    private static string Rows => gg1.RepeatSpreadOut(5);
     private static EnumColor GetColor(int column) => EnumColor.FromValue(column);
     private async Task PrivateSetClicked(SetPlayerModel set)
     {
@@ -50,5 +48,4 @@ public partial class CompletePlayerSetsComponent
         return list.RentForSet(color, hasHouse, hasHotel);
     }
     private int GetPlayerId(int row) => Players[row - 1].Id;
-    private static string GridHeight => $"{85.HeightPixels}px";
 }
