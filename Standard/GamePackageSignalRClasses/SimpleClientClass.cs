@@ -1,5 +1,5 @@
 ﻿namespace GamePackageSignalRClasses;
-public class SimpleClientClass : ISerializable
+public class SimpleClientClass
 {
     public string NickName { get; set; } = "";
     private readonly ISignalRInfo _connectInfo;
@@ -108,11 +108,6 @@ public class SimpleClientClass : ISerializable
         {
             _thisProgress.Report(new CustomEventHandler(
                 EnumNetworkCategory.JoinRejected, reason));
-        });
-        _hubConnection.On("ReturningHost", () =>
-        {
-            _thisProgress.Report(
-                new CustomEventHandler(EnumNetworkCategory.ReturningHost));
         });
         try
         {
@@ -246,6 +241,10 @@ public class SimpleClientClass : ISerializable
     {
         await _hubConnection!.InvokeAsync("StartGameAsync");
     }
+    public Task StartSavedGameAsync(string[] playerNames)
+    {
+        return _hubConnection!.InvokeAsync("StartSavedGameAsync", (object)playerNames);
+    }
     public async Task DisconnectEverybodyAsync()
     {
         await _hubConnection!.InvokeAsync("DisconnectEverybodyAsync");
@@ -294,72 +293,4 @@ public class SimpleClientClass : ISerializable
 
         await _hubConnection.InvokeAsync("PrepareForNextGameAsync");
     }
-
-    public async Task<HostCatchUpResult> GetHostCatchUpAsync(
-        string networkSessionId,
-        long lastProcessedMessageSequence)
-    {
-        if (_hubConnection is null ||
-            _hubConnection.State != HubConnectionState.Connected)
-        {
-            throw new CustomBasicException(
-                "Must be connected before requesting host catch-up.");
-        }
-
-        string result = await _hubConnection.InvokeAsync<string>(
-            "GetHostCatchUpAsync",
-            networkSessionId,
-            lastProcessedMessageSequence);
-
-        return await js1.DeserializeObjectAsync<HostCatchUpResult>(result);
-    }
-
-    public async Task<bool> TryCompleteHostCatchUpAsync(
-        string networkSessionId,
-        long caughtUpThroughSequence,
-        string gameState)
-    {
-        if (_hubConnection is null ||
-            _hubConnection.State != HubConnectionState.Connected)
-        {
-            throw new CustomBasicException(
-                "Must be connected before completing host catch-up.");
-        }
-
-        return await _hubConnection.InvokeAsync<bool>(
-            "TryCompleteHostCatchUpAsync",
-            networkSessionId,
-            caughtUpThroughSequence,
-            gameState);
-    }
-    public async Task<string> BeginHostStartOverAsync()
-    {
-        if (_hubConnection is null ||
-            _hubConnection.State != HubConnectionState.Connected)
-        {
-            throw new CustomBasicException(
-                "Must be connected before starting over.");
-        }
-
-        return await _hubConnection.InvokeAsync<string>(
-            "BeginHostStartOverAsync");
-    }
-
-    public async Task CompleteHostStartOverAsync(
-        string networkSessionId,
-        string gameState)
-    {
-        if (_hubConnection is null ||
-            _hubConnection.State != HubConnectionState.Connected)
-        {
-            throw new CustomBasicException(
-                "Must be connected before completing Start Over.");
-        }
-
-        await _hubConnection.InvokeAsync(
-            "CompleteHostStartOverAsync",
-            networkSessionId,
-            gameState);
-    }
-
 }

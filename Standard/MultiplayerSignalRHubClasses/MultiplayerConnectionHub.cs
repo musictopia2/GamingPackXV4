@@ -5,7 +5,7 @@ public class MultiplayerConnectionHub : Hub, ISerializable
     private static string _hostName = "";
     private static string _hostGame = "";
     private static bool _gameStarted = false;
-    private static bool _hostRecovering;
+
     private static int _maxPlayers;
     private static long _nextWaitingOrder;
     private static string _sessionHostName = "";
@@ -16,44 +16,9 @@ public class MultiplayerConnectionHub : Hub, ISerializable
     // Frozen when play starts; pending/rejected clients are never participants.
     private static readonly HashSet<string> _startedPlayers = new(StringComparer.Ordinal);
 
-
-    private static int _nextMessageSequence; //long not supported for now.
-    private static readonly List<SentMessage> _hostMessageJournal = [];
     private const string _waitingForHostedGameGroup = "WaitingForHostedGame";
-    private static bool _hostStartingOver;
+
     private static readonly SemaphoreSlim _joinLock = new(1, 1);
-
-
-    private static string _networkSessionId =
-        Guid.NewGuid().ToString("N");
-
-    // Caller must hold _joinLock.
-    private static async Task PrepareMessageAsync(
-        NetworkMessage message,
-        string senderName)
-    {
-        SentMessage data =
-            await js1.DeserializeObjectAsync<SentMessage>(message.Message);
-       
-
-        Console.WriteLine(message.Message);
-        // Always assign this on the server.
-        data.NetworkSessionId = _networkSessionId;
-        data.SequenceNumber = ++_nextMessageSequence;
-
-        message.Message = await js1.SerializeObjectAsync(data);
-        message.Message = await js1.SerializeObjectAsync(data);
-
-        bool intendedForHost =
-            senderName != _sessionHostName &&
-            (message.SpecificPlayer == "" ||
-             message.SpecificPlayer == _sessionHostName);
-
-        if (intendedForHost)
-        {
-            _hostMessageJournal.Add(data);
-        }
-    }
 
     public async Task WaitForHostedGameAsync()
     {
@@ -137,9 +102,7 @@ public class MultiplayerConnectionHub : Hub, ISerializable
                 if (connection.UserID == _hostName)
                 {
                     ClearHost();
-                    ClearHostMessageJournal();
                     _playerList.Clear();
-                    _gameStarted = false;
                     _startedPlayers.Clear();
                     _sessionHostName = "";
                     _sessionGame = "";
@@ -222,7 +185,6 @@ public class MultiplayerConnectionHub : Hub, ISerializable
             _maxPlayers = 0;
             _gameStarted = false;
             _startedPlayers.Clear();
-            ClearHostMessageJournal();
             _sessionHostName = "";
             _sessionGame = "";
             foreach (var player in _playerList.Values)
@@ -271,41 +233,6 @@ public class MultiplayerConnectionHub : Hub, ISerializable
             // Existing admitted players take precedence when a host returns.
             // Otherwise, waiting clients are considered in arrival order.
             bool returningHost = _sessionHostName == nickName && _sessionGame == gameName;
-
-            if (returningHost && _gameStarted)
-            {
-                if (!_startedPlayers.Contains(nickName))
-                {
-                    await SendErrorAsync(
-                        "The returning host is not in the started game's roster.");
-                    return;
-                }
-
-                if (_startedPlayers.Count > maxPlayers)
-                {
-                    await SendErrorAsync(
-                        "This game cannot accommodate the existing players.");
-                    return;
-                }
-
-                _hostName = nickName;
-                _hostGame = gameName;
-                _maxPlayers = maxPlayers;
-                _hostRecovering = true;
-
-                _playerList[nickName] = new ConnectionInfo
-                {
-                    ConnectionID = Context.ConnectionId,
-                    UserID = nickName,
-                    GameName = gameName,
-                    IsConnected = true,
-                    IsAdmitted = true
-                };
-
-                await Clients.Caller.SendAsync("ReturningHost");
-                return;
-            }
-
             var reserved = new HashSet<string>(StringComparer.Ordinal);
             if (_nextGameHost == nickName)
             {
@@ -336,10 +263,7 @@ public class MultiplayerConnectionHub : Hub, ISerializable
             int availablePlaces = maxPlayers - 1 - missingReservedPlayers;
             var accepted = waiting.Take(availablePlaces).ToArray();
             var rejected = waiting.Skip(availablePlaces).ToArray();
-            if (returningHost == false)
-            {
-                ClearHostMessageJournal();
-            }
+
             foreach (var player in _playerList.Values)
             {
                 player.IsAdmitted = false;
@@ -496,20 +420,79 @@ public class MultiplayerConnectionHub : Hub, ISerializable
                 await SendErrorAsync("There are too many admitted players to start this game.");
                 return;
             }
-            _startedPlayers.Clear();
-            foreach (string player in participants)
-            {
-                _startedPlayers.Add(player);
-            }
-            // Starting is manual: freeze actual admissions, not unfilled reservations.
-            _reservedPlayers.Clear();
-            _gameStarted = true;
+            // A new game starts with the players admitted to its lobby.
+            SetStartedPlayers(participants);
         }
         finally
         {
             _joinLock.Release();
         }
     }
+    public async Task StartSavedGameAsync(string[]? playerNames)
+    {
+        await _joinLock.WaitAsync();
+        try
+        {
+            if (!IsHostCaller() || _hostGame == "")
+            {
+                throw new HubException("Only the connected host can resume the game.");
+            }
+
+            if (playerNames is null)
+            {
+                throw new HubException("The saved game has an invalid player roster.");
+            }
+
+            var savedPlayers = new HashSet<string>(playerNames, StringComparer.Ordinal);
+            if (savedPlayers.Count != playerNames.Length || savedPlayers.Count > _maxPlayers
+                || !savedPlayers.Contains(_hostName) || savedPlayers.Any(string.IsNullOrWhiteSpace))
+            {
+                throw new HubException("The saved game has an invalid player roster.");
+            }
+
+            if (_gameStarted)
+            {
+                if (_startedPlayers.SetEquals(savedPlayers))
+                {
+                    return;
+                }
+                throw new HubException("A game with a different player roster has already started.");
+            }
+
+            var displaced = _playerList.Values
+                .Where(player => player.IsAdmitted && player.GameName == _hostGame
+                    && !savedPlayers.Contains(player.UserID))
+                .ToArray();
+            var recipients = displaced.Where(player => player.IsConnected)
+                .Select(player => player.ConnectionID)
+                .ToArray();
+            foreach (var player in displaced)
+            {
+                player.IsAdmitted = false;
+                player.IsConnected = false;
+            }
+
+            SetStartedPlayers(savedPlayers);
+            foreach (string connectionId in recipients)
+            {
+                await Clients.Client(connectionId)
+                    .SendAsync("JoinRejected", "Only players from the saved game can join.");
+            }
+        }
+        finally
+        {
+            _joinLock.Release();
+        }
+    }
+
+    private static void SetStartedPlayers(IEnumerable<string> playerNames)
+    {
+        _startedPlayers.Clear();
+        _startedPlayers.UnionWith(playerNames);
+        _reservedPlayers.Clear();
+        _gameStarted = true;
+    }
+
     public async Task NewGameAsync()
     {
         await DisconnectEverybodyAsync("NewGame");
@@ -539,7 +522,6 @@ public class MultiplayerConnectionHub : Hub, ISerializable
                 client.IsConnected = false;
                 client.IsAdmitted = false;
             }
-            ClearHostMessageJournal();
             _gameStarted = false;
             _startedPlayers.Clear();
             _reservedPlayers.Clear();
@@ -680,80 +662,33 @@ public class MultiplayerConnectionHub : Hub, ISerializable
         await _joinLock.WaitAsync();
         try
         {
-            string routingGame =
-                _hostGame != "" ? _hostGame : _sessionGame;
-
+            // Pending clients and old-game traffic must not enter the active game.
             ConnectionInfo? sender = FindCaller();
-
-            if (routingGame == "" ||
-                gameName != routingGame ||
-                sender is null ||
-                !sender.IsConnected ||
-                !sender.IsAdmitted ||
-                sender.GameName != routingGame)
+            if (_hostGame == "" || gameName != _hostGame || sender is null
+                || !sender.IsConnected || !sender.IsAdmitted || sender.GameName != _hostGame)
             {
                 return;
             }
-            if (_hostStartingOver)
-            {
-                // The host explicitly chose to discard the previous game.
-                // Its remaining traffic must not enter the replacement game.
-                return;
-            }
-            NetworkMessage message =
-                await js1.DeserializeObjectAsync<NetworkMessage>(tempMessage);
-
-            // Use the verified connection identity.
-            message.YourNickName = sender.UserID;
-
+            NetworkMessage message = await js1.DeserializeObjectAsync<NetworkMessage>(tempMessage);
             if (message.SpecificPlayer != "")
             {
-                if (!_playerList.TryGetValue(
-                        message.SpecificPlayer, out var recipient) ||
-                    !recipient.IsAdmitted ||
-                    recipient.GameName != routingGame)
+                if (!_playerList.TryGetValue(message.SpecificPlayer, out var recipient)
+                    || !recipient.IsConnected || !recipient.IsAdmitted
+                    || recipient.GameName != _hostGame)
                 {
-                    await SendErrorAsync(
-                        $"{message.SpecificPlayer} is not a participant in this game.");
+                    await SendErrorAsync($"{message.SpecificPlayer} is not connected to this game.");
                     return;
                 }
-
-                // Messages for an absent host are retained for catch-up.
-                // Other private recipients must still be connected.
-                if (!recipient.IsConnected &&
-                    recipient.UserID != _sessionHostName)
-                {
-                    await SendErrorAsync(
-                        $"{message.SpecificPlayer} is not connected to this game.");
-                    return;
-                }
-
-                await PrepareMessageAsync(message, sender.UserID);
-
-                if (CanReceiveLiveMessages(recipient))
-                {
-                    await Clients.Client(recipient.ConnectionID)
-                        .SendAsync("ReceiveMessage", message.Message);
-                }
-
+                await Clients.Client(recipient.ConnectionID)
+                    .SendAsync("ReceiveMessage", message.Message);
                 return;
             }
-
-            await PrepareMessageAsync(message, sender.UserID);
-
-            var recipients = _playerList.Values
-                .Where(x =>
-                    CanReceiveLiveMessages(x) &&
-                    x.IsAdmitted &&
-                    x.GameName == routingGame &&
-                    x.UserID != sender.UserID)
-                .Select(x => x.ConnectionID)
-                .ToArray();
-
+            var recipients = _playerList.Values.Where(x => x.IsConnected && x.IsAdmitted
+                && x.GameName == _hostGame && x.UserID != sender.UserID)
+                .Select(x => x.ConnectionID).ToArray();
             foreach (string connectionId in recipients)
             {
-                await Clients.Client(connectionId)
-                    .SendAsync("ReceiveMessage", message.Message);
+                await Clients.Client(connectionId).SendAsync("ReceiveMessage", message.Message);
             }
         }
         finally
@@ -776,274 +711,11 @@ public class MultiplayerConnectionHub : Hub, ISerializable
     {
         _hostName = "";
         _hostGame = "";
-        //_gameStarted = false;
+        _gameStarted = false;
         _maxPlayers = 0;
         // Preserve admission while the host is temporarily away. HostingAsync
         // gives those players priority if the host returns to the same game.
         // Starting another game explicitly clears admission in PrepareForNextGameAsync.
     }
 
-    // Caller must hold _joinLock.
-    // Caller must hold _joinLock.
-    private static void ClearHostMessageJournal()
-    {
-        _hostMessageJournal.Clear();
-        _networkSessionId = Guid.NewGuid().ToString("N");
-        _hostRecovering = false;
-        _hostStartingOver = false;
-    }
-
-    public async Task<string> GetHostCatchUpAsync(
-        string networkSessionId,
-        long lastProcessedMessageSequence)
-    {
-        await _joinLock.WaitAsync();
-        try
-        {
-            if (_hostStartingOver)
-            {
-                throw new HubException(
-                    "The host has chosen Start Over. Catch-up is no longer available.");
-            }
-            if (!IsHostCaller())
-            {
-                throw new HubException(
-                    "Only the connected host can request catch-up messages.");
-            }
-
-            if (lastProcessedMessageSequence < 0)
-            {
-                throw new HubException(
-                    "The saved message sequence cannot be negative.");
-            }
-
-            HostCatchUpResult result = new()
-            {
-                NetworkSessionId = _networkSessionId,
-                LatestSequenceNumber = _nextMessageSequence,
-                SessionMatches =
-                    networkSessionId != "" &&
-                    networkSessionId == _networkSessionId
-            };
-
-            if (result.SessionMatches)
-            {
-                if (lastProcessedMessageSequence > _nextMessageSequence)
-                {
-                    throw new HubException(
-                        "The saved message sequence is ahead of the server.");
-                }
-
-                result.Messages = _hostMessageJournal
-                    .Where(x =>
-                        x.SequenceNumber > lastProcessedMessageSequence)
-                    .OrderBy(x => x.SequenceNumber)
-                    .ToList();
-            }
-
-            return await js1.SerializeObjectAsync(result);
-        }
-        finally
-        {
-            _joinLock.Release();
-        }
-    }
-    // Caller must hold _joinLock.
-    private static bool CanReceiveLiveMessages(ConnectionInfo recipient)
-    {
-        return recipient.IsConnected &&
-            (!_hostRecovering ||
-             recipient.UserID != _sessionHostName);
-    }
-
-
-    public async Task<bool> TryCompleteHostCatchUpAsync(
-        string networkSessionId,
-        long caughtUpThroughSequence,
-        string gameState)
-    {
-        await _joinLock.WaitAsync();
-        try
-        {
-            if (!IsHostCaller())
-            {
-                throw new HubException(
-                    "Only the connected host can complete catch-up.");
-            }
-
-            if (!_hostRecovering)
-            {
-                throw new HubException(
-                    "The host is not currently recovering.");
-            }
-
-            if (networkSessionId != _networkSessionId)
-            {
-                throw new HubException(
-                    "The network session changed during recovery.");
-            }
-            if (_hostStartingOver)
-            {
-                throw new HubException(
-                    "The host has chosen Start Over. Catch-up is no longer available.");
-            }
-            if (caughtUpThroughSequence < 0 ||
-                caughtUpThroughSequence > _nextMessageSequence)
-            {
-                throw new HubException(
-                    "The catch-up message sequence is invalid.");
-            }
-
-            // More traffic arrived after the host retrieved its snapshot.
-            // The host must retrieve and process another batch.
-            if (caughtUpThroughSequence != _nextMessageSequence)
-            {
-                return false;
-            }
-
-            if (string.IsNullOrWhiteSpace(gameState))
-            {
-                throw new HubException(
-                    "The recovered game state is required.");
-            }
-
-            SentMessage restoreMessage = new()
-            {
-                Status = "restoregame",
-                Body = gameState,
-                NetworkSessionId = _networkSessionId,
-                SequenceNumber = ++_nextMessageSequence
-            };
-
-            string serializedMessage =
-                await js1.SerializeObjectAsync(restoreMessage);
-
-            var recipients = _playerList.Values
-                .Where(x =>
-                    x.IsConnected &&
-                    x.IsAdmitted &&
-                    x.GameName == _sessionGame &&
-                    x.UserID != _sessionHostName)
-                .Select(x => x.ConnectionID)
-                .ToArray();
-
-            foreach (string connectionId in recipients)
-            {
-                await Clients.Client(connectionId)
-                    .SendAsync("RestoreForReconnection");
-
-                await Clients.Client(connectionId)
-                    .SendAsync("ReceiveMessage", serializedMessage);
-            }
-
-            _hostRecovering = false;
-            return true;
-        }
-        finally
-        {
-            _joinLock.Release();
-        }
-    }
-    public async Task<string> BeginHostStartOverAsync()
-    {
-        await _joinLock.WaitAsync();
-        try
-        {
-            if (!IsHostCaller())
-            {
-                throw new HubException(
-                    "Only the connected host can start over.");
-            }
-
-            if (!_hostRecovering)
-            {
-                throw new HubException(
-                    "The host is not awaiting a recovery decision.");
-            }
-
-            // Retrying this request must preserve the new session ID.
-            if (!_hostStartingOver)
-            {
-                ClearHostMessageJournal();
-
-                _hostRecovering = true;
-                _hostStartingOver = true;
-            }
-
-            return _networkSessionId;
-        }
-        finally
-        {
-            _joinLock.Release();
-        }
-    }
-    public async Task CompleteHostStartOverAsync(
-        string networkSessionId,
-        string gameState)
-    {
-        await _joinLock.WaitAsync();
-        try
-        {
-            if (!IsHostCaller())
-            {
-                throw new HubException(
-                    "Only the connected host can complete Start Over.");
-            }
-
-            if (!_hostRecovering || !_hostStartingOver)
-            {
-                throw new HubException(
-                    "The host is not currently preparing a replacement game.");
-            }
-
-            if (networkSessionId != _networkSessionId)
-            {
-                throw new HubException(
-                    "The network session changed during Start Over.");
-            }
-
-            if (string.IsNullOrWhiteSpace(gameState))
-            {
-                throw new HubException(
-                    "The replacement game state is required.");
-            }
-
-            SentMessage newGameMessage = new()
-            {
-                Status = "newgame",
-                Body = gameState,
-                NetworkSessionId = _networkSessionId,
-                SequenceNumber = ++_nextMessageSequence
-            };
-
-            string serializedMessage =
-                await js1.SerializeObjectAsync(newGameMessage);
-
-            var recipients = _playerList.Values
-                .Where(x =>
-                    x.IsConnected &&
-                    x.IsAdmitted &&
-                    x.GameName == _sessionGame &&
-                    x.UserID != _sessionHostName)
-                .Select(x => x.ConnectionID)
-                .ToArray();
-
-            foreach (string connectionId in recipients)
-            {
-                await Clients.Client(connectionId)
-                    .SendAsync("RestoreForReconnection");
-
-                await Clients.Client(connectionId)
-                    .SendAsync("ReceiveMessage", serializedMessage);
-            }
-
-            _gameStarted = true;
-            _hostStartingOver = false;
-            _hostRecovering = false;
-        }
-        finally
-        {
-            _joinLock.Release();
-        }
-    }
 }

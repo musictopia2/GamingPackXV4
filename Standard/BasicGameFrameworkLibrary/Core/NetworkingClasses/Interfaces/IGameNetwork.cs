@@ -36,6 +36,7 @@ public interface IGameNetwork
         where T : IBasicList<string>;
     //iffy now (?)
     Task StartGameAsync(); //i think that needs to notify server that the game has started.
+    Task StartSavedGameAsync(string[] playerNames) => StartGameAsync();
     Task EndGameEarlyAsync(string nickNameReconnected);
     Task RestoreStateForReconnectionAsync(string nickNameReconnected);
     bool HasServer { get; } //if false, then can even ignore the multiplayer stuff.  so if somebody is using the system but has no server, then can ignore those processes.

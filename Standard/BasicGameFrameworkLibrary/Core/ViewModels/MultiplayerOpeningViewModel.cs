@@ -49,7 +49,7 @@ public partial class MultiplayerOpeningViewModel<P>
         IsOpeningReady = true;
         StateChanged?.Invoke();
     }
-    
+
     async Task IHandleAsync<CloseMultiplayerOpeningEventModel<P>>.HandleAsync(
         CloseMultiplayerOpeningEventModel<P> message)
     {
@@ -146,28 +146,16 @@ public partial class MultiplayerOpeningViewModel<P>
             {
                 return false;
             }
-
             if (_multiRestore == EnumRestoreCategory.NoRestore)
             {
                 return false;
             }
-
+            BasicList<P> temporaryList = _playerList.GetTemporaryList();
             if (_saveList == null)
             {
-                return false;
+                throw new CustomBasicException("Save list was never created to figure out whether can resume multiplayer game.  Rethink");
             }
-
-            if (data.HostCatchUpPending)
-            {
-                return _saveList.Any(player =>
-                    player.IsHost &&
-                    player.NickName == data.NickName);
-            }
-
-            BasicList<P> temporaryList = _playerList.GetTemporaryList();
-
-            return temporaryList.DoesReconcile(
-                _saveList, player => player.NickName);
+            return temporaryList.DoesReconcile(_saveList, Items => Items.NickName);
         }
     }
     [Command(EnumCommandCategory.Open)]
@@ -234,59 +222,51 @@ public partial class MultiplayerOpeningViewModel<P>
     }
     public bool CanStart(int howManyExtra)
     {
-        if (OpeningStatus != EnumOpeningStatus.HostingReadyToStart ||
-            _multiRestore == EnumRestoreCategory.MustRestore ||
-            howManyExtra < 0)
+        //return false;
+        if (_multiRestore == EnumRestoreCategory.MustRestore)
         {
             return false;
         }
-
-        int humanCount;
-
-        if (data.HostCatchUpPending)
+        int tempCount = _playerList.GetTemporaryCount;
+        if (tempCount == 0)
         {
-            if (string.IsNullOrEmpty(_savedData))
+            return false;
+        }
+        if (howManyExtra > 0 && game.CanHaveExtraComputerPlayers == false)
+        {
+            return false;
+        }
+        if (howManyExtra > 0)
+        {
+            if (howManyExtra + tempCount > game.MaxPlayers)
             {
                 return false;
             }
-
-            humanCount = _saveList?.Count ?? 0;
+            if (howManyExtra + tempCount < game.MinPlayers)
+            {
+                return false;
+            }
+            if (howManyExtra + tempCount == game.NoPlayers)
+            {
+                return false;
+            }
         }
-        else
+        if (howManyExtra == 0)
         {
-            humanCount = _playerList.GetTemporaryCount;
+            if (tempCount < game.MinPlayers)
+            {
+                return false; //because not enough players.
+            }
         }
-
-        if (humanCount == 0)
-        {
-            return false;
-        }
-
-        if (howManyExtra > 0 && !game.CanHaveExtraComputerPlayers)
-        {
-            return false;
-        }
-
-        int totalPlayers = humanCount + howManyExtra;
-
-        return totalPlayers >= game.MinPlayers &&
-            totalPlayers <= game.MaxPlayers &&
-            totalPlayers != game.NoPlayers;
+        return OpeningStatus == EnumOpeningStatus.HostingReadyToStart;
     }
     [Command(EnumCommandCategory.Open)]
     public async Task StartAsync(int howManyExtra)
     {
-        if (data.HostCatchUpPending)
-        {
-            await StartOverMultiplayerGameAsync(howManyExtra);
-            return;
-        }
-
         if (howManyExtra > 0)
         {
             _playerList.LoadPlayers(0, howManyExtra);
         }
-
         data.MultiPlayer = true;
         await StartNewGameAsync();
     }
@@ -439,8 +419,8 @@ public partial class MultiplayerOpeningViewModel<P>
     }
     async Task IOpeningMessenger.ConnectedToHostAsync(IGameNetwork network, string hostName)
     {
-        await nets.SendReadyMessageAsync(network.NickName, hostName);
         await FinishWaitingForHostAsync(network);
+        await nets.SendReadyMessageAsync(network.NickName, hostName);
     }
     private async Task FinishWaitingForHostAsync(IGameNetwork thisCheck)
     {
@@ -448,43 +428,15 @@ public partial class MultiplayerOpeningViewModel<P>
         data.Client = true;
         data.MultiPlayer = true;
         data.NickName = thisCheck.NickName;
-        thisCheck.IsEnabled = true;
         ShowOtherChangesBecauseOfNetworkChange();
         await aggregator.PublishAsync(new WaitForHostEventModel());
+        thisCheck.IsEnabled = true;
         StateChanged?.Invoke();
         //commandContainer.UpdateAll();
     }
     async Task IOpeningMessenger.HostConnectedAsync(IGameNetwork network)
     {
         data.Client = false;
-        data.NickName = network.NickName;
-
-        if (data.HostCatchUpPending)
-        {
-            data.MultiPlayer = true;
-            network.IsEnabled = false;
-
-            if (_rejoin)
-            {
-                await ResumeMultiplayerGameAsync();
-                return;
-            }
-
-            _playerList = new();
-            AddHostPlayer();
-
-            if (_saveList != null)
-            {
-                PreviousNonComputerNetworkedPlayers = _saveList.Count - 1;
-            }
-
-            OpeningStatus = EnumOpeningStatus.HostingReadyToStart;
-            commandContainer.OpenBusy = false;
-            ShowOtherChangesBecauseOfNetworkChange();
-            StateChanged?.Invoke();
-            return;
-        }
-
         if (_rejoin)
         {
             await ResumeMultiplayerGameAsync();
@@ -494,15 +446,12 @@ public partial class MultiplayerOpeningViewModel<P>
         network.IsEnabled = true;
         _playerList = new();
         AddHostPlayer();
-
         if (_saveList != null)
         {
             PreviousNonComputerNetworkedPlayers = _saveList.Count - 1;
         }
-
         OpeningStatus = EnumOpeningStatus.HostingWaitingForAtLeastOnePlayer;
         commandContainer.OpenBusy = false;
-        ShowOtherChangesBecauseOfNetworkChange();
         StateChanged?.Invoke();
     }
     private void AddHostPlayer()
@@ -580,80 +529,5 @@ public partial class MultiplayerOpeningViewModel<P>
     {
         return FinishWaitingForHostAsync(network);
     }
-    private async Task StartOverMultiplayerGameAsync(int howManyExtra)
-    {
-        if (!data.HostCatchUpPending || !CanStart(howManyExtra))
-        {
-            throw new CustomBasicException(
-                "Starting a replacement multiplayer game is not currently available.");
-        }
 
-        if (nets is not IHostCatchUpNetwork recovery)
-        {
-            throw new CustomBasicException(
-                "The current network does not support host Start Over.");
-        }
-
-        IRetrieveSavedPlayers<P> retrieve =
-            Resolver!.Resolve<IRetrieveSavedPlayers<P>>();
-
-        PlayerCollection<P> savedPlayers =
-            await retrieve.GetPlayerListAsync(_savedData);
-
-        if (savedPlayers.Count == 0 ||
-            !savedPlayers.Any(player =>
-                player.IsHost &&
-                player.NickName == data.NickName))
-        {
-            throw new CustomBasicException(
-                "The saved player roster is unavailable or has a different host.");
-        }
-
-        PlayerCollection<P> freshPlayers = new();
-
-        foreach (P previous in savedPlayers)
-        {
-            if (previous.PlayerCategory == EnumPlayerCategory.Computer)
-            {
-                continue;
-            }
-
-            P player = new()
-            {
-                Id = previous.Id,
-                NickName = previous.NickName,
-                IsHost = previous.IsHost,
-                PlayerCategory = previous.PlayerCategory,
-                IsReady = true
-            };
-
-            player.InGame = player.CanStartInGame;
-            freshPlayers.AddPlayer(player);
-        }
-
-        if (howManyExtra > 0)
-        {
-            freshPlayers.LoadPlayers(0, howManyExtra);
-        }
-
-        string sessionId = await recovery.BeginHostStartOverAsync();
-
-        data.NetworkSessionId = sessionId;
-        data.LastProcessedMessageSequence = 0;
-        data.ProcessingNetworkMessage = null;
-
-        data.MultiPlayer = true;
-        data.Client = false;
-        data.HostStartOverPending = true;
-
-        nets.IsEnabled = false;
-        commandContainer.HostCatchUpInProgress = true;
-
-        _rejoin = false;
-        _playerList = freshPlayers;
-
-        NewGameContainer.NewGameHost = null;
-
-        await StartNewGameAsync();
-    }
 }

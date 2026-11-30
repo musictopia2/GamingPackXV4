@@ -31,6 +31,7 @@ public abstract partial class BasicMultiplayerShellViewModel<P>(IGamePackageReso
     where P : class, IPlayerItem, new()
 {
     private IBasicGameProcesses<P>? _mainGame;
+    private readonly SemaphoreSlim _savedGameLoadLock = new(1, 1);
     private partial void Subscribe();
     private partial void Unsubscribe();
     private IMultiplayerOpeningVM<P>? _openingVM;
@@ -323,9 +324,17 @@ public abstract partial class BasicMultiplayerShellViewModel<P>(IGamePackageReso
 
     async Task IHandleAsync<StartAutoresumeMultiplayerGameEventModel>.HandleAsync(StartAutoresumeMultiplayerGameEventModel message)
     {
-        await CloseOpenAsync();
-        IStartMultiPlayerGame<P> starts = mainContainer.Resolve<IStartMultiPlayerGame<P>>();
-        await starts.LoadSavedGameAsync();
+        await _savedGameLoadLock.WaitAsync();
+        try
+        {
+            await CloseOpenAsync();
+            IStartMultiPlayerGame<P> starts = mainContainer.Resolve<IStartMultiPlayerGame<P>>();
+            await starts.LoadSavedGameAsync();
+        }
+        finally
+        {
+            _savedGameLoadLock.Release();
+        }
     }
 
     async Task IHandleAsync<StartMultiplayerGameEventModel<P>>.HandleAsync(StartMultiplayerGameEventModel<P> message)
@@ -338,8 +347,17 @@ public abstract partial class BasicMultiplayerShellViewModel<P>(IGamePackageReso
 
     async Task IHandleAsync<ReconnectEventModel>.HandleAsync(ReconnectEventModel message)
     {
-        IReconnectClientClass client = mainContainer.Resolve<IReconnectClientClass>();
-        await client.ReconnectClientAsync(message.NickName);
+        // A saved player can rejoin as soon as the server receives the roster.
+        await _savedGameLoadLock.WaitAsync();
+        try
+        {
+            IReconnectClientClass client = mainContainer.Resolve<IReconnectClientClass>();
+            await client.ReconnectClientAsync(message.NickName);
+        }
+        finally
+        {
+            _savedGameLoadLock.Release();
+        }
     }
 
 
