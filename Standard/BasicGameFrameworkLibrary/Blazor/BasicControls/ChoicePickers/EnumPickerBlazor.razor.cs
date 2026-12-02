@@ -1,3 +1,4 @@
+
 namespace BasicGameFrameworkLibrary.Blazor.BasicControls.ChoicePickers;
 public partial class EnumPickerBlazor<E>
     where E : struct, IFastEnumSimple

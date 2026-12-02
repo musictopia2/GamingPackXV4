@@ -106,3 +106,4 @@ global using gg1 = BasicGameFrameworkLibrary.Blazor.Configuration.GameDisplayOpt
 global using BasicGameFrameworkLibrary.Blazor.Configuration;
 global using BasicGameFrameworkLibrary.Blazor.BasicControls.SimpleControls.Labels;
 global using GamePackageContractsLibrary;
+global using CommonBasicLibraries.AdvancedGeneralFunctionsAndProcesses.FastEnums;

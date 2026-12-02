@@ -12,12 +12,12 @@
   <ItemGroup>
     <PackageReference Include="Musictopia2.BasicBlazorLibrary" Version="11.0.6" />
     <PackageReference Include="Musictopia2.GamePackageContractsLibrary" Version="11.0.2" />
-    <PackageReference Include="Musictopia2.CommonBasicLibraries" Version="11.0.12" />
+    <PackageReference Include="Musictopia2.CommonBasicLibraries" Version="11.0.19" />
     <PackageReference Include="Musictopia2.GamePackageDIGenerator" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="Musictopia2.GamePackageSerializeGenerator" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="Musictopia2.LabelGridGenerator" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="Musictopia2.EventAggregatorGenerator" Version="1.0.4" PrivateAssets="all" />
-    <PackageReference Include="Musictopia2.FastEnumGenerator" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="Musictopia2.FastEnumGenerator" Version="1.0.5" PrivateAssets="all" />
     <PackageReference Include="Musictopia2.ScoreBoardGenerator" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="Musictopia2.SvgHelper.Blazor" Version="11.0.3" />
     <PackageReference Include="Musictopia2.MappingCloningExtensions" Version="1.0.3" PrivateAssets="all" />
